@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+#BSUB -J gene-carrier-counts
+#BSUB -P acc_rg_huangk06
+#BSUB -q premium
+#BSUB -n 8
+#BSUB -R span[hosts=1]
+#BSUB -R "rusage[mem=4000]"
+#BSUB -W 8:00
+#BSUB -oo ./logs/gene-carrier-counts.%J.out
+#BSUB -eo ./logs/gene-carrier-counts.%J.err
+#
+# Carrier counts by classification method:
+#   ClinVar 2+ : BRCA1 BRCA2 MYBPC3 KCNH2          (results-chrN/variants/*.clinvar_plp.tsv)
+#   APOE4      : e3/e4 het and e4/e4 hom           (rs429358 / rs7412 genotypes)
+#   ACMG/AMP (fastVEP 0.5.0, ClinVar 2 star): BRCA1 BRCA2 MYBPC3 APOE KCNH2 BRCA TPM1
+#                                                  (results-fastvep-chrN_fv050/*.acmg_plp.tsv)
+# Carriers = per-person genotypes at P/LP positions from results-chrN/norm_qc, joined by the
+# pipeline's own build_carrier_matrix.sh. Only the chromosomes of the 6 genes are processed:
+#   KCNH2 chr7, MYBPC3 chr11, BRCA2 chr13, TPM1 chr15, BRCA1 chr17, APOE chr19.
+#
+# ACMG P/LP variants that ClinVar calls Benign/Likely_benign are removed before counting
+# (variants listed in <OUT>/acmg_removed_clinvar_blb.tsv).
+#
+# Submit from any working directory (outputs and logs go under it); FV_REPO is this repo:
+#   mkdir -p logs
+#   FV_REPO=<path to germline-plp-carrier-nf checkout on fastvep-v0.5.0> bsub < $FV_REPO/acmg_fastvep/run_count_gene_carriers.lsf
+set -euo pipefail
+
+GP_BASE="${GP_BASE:-/sc/arion/projects/rg_huangk06/variants_PLP_MSM/batch_002}"
+# pipeline repo that holds acmg_fastvep/build_carrier_matrix.sh and bin/build_carrier_matrix.py
+FV_REPO="${FV_REPO:-/sc/arion/projects/rg_huangk06/variants_PLP_MSM/germline-plp-carrier-nf}"
+CHRS="${CHRS:-7 11 13 15 17 19}"
+COHORT="${COHORT:-}"   # optional: results/cohort_final/final_cohort_long.tsv
+OUT="${OUT:-results/gene_carrier_counts}"
+MATRIX_DIR="$OUT/carrier_matrix"           # person-level: never commit
+APOE_TSV="$OUT/apoe_sites_genotypes.tsv"   # person-level: never commit
+mkdir -p "$OUT" "$MATRIX_DIR"
+
+BUILD="$FV_REPO/acmg_fastvep/build_carrier_matrix.sh"
+[ -f "$BUILD" ] || { echo "ERROR: $BUILD not found; set FV_REPO to the pipeline repo" >&2; exit 3; }
+[ -f "$FV_REPO/bin/build_carrier_matrix.py" ] || { echo "ERROR: $FV_REPO/bin/build_carrier_matrix.py not found" >&2; exit 3; }
+
+ml anaconda3 2>/dev/null || true
+source activate base 2>/dev/null || true
+python3 -c "import pandas" 2>/dev/null || source activate "${GP_CONDA_ENV:-nextflow}" 2>/dev/null || true
+python3 -c "import pandas" 2>/dev/null || { echo "ERROR: pandas not available (no internet on compute nodes; install from a login node)" >&2; exit 3; }
+ml bcftools 2>/dev/null || true
+command -v bcftools >/dev/null || { echo "ERROR: bcftools not on PATH" >&2; exit 3; }
+
+# ---- 1. per-chromosome carrier matrices (ClinVar + ACMG flags together) ----
+for c in $CHRS; do
+  CVDIR="$GP_BASE/results-chr${c}/variants"
+  ACDIR="$GP_BASE/results-fastvep-chr${c}_fv050"
+  NORM="$GP_BASE/results-chr${c}/norm_qc"
+  for d in "$CVDIR" "$ACDIR" "$NORM"; do
+    [ -d "$d" ] || { echo "ERROR: chr${c}: missing directory $d" >&2; exit 3; }
+  done
+  ls "$CVDIR"/*.clinvar_plp.tsv >/dev/null 2>&1 || { echo "ERROR: chr${c}: no *.clinvar_plp.tsv directly in $CVDIR" >&2; exit 3; }
+  ls "$ACDIR"/*.acmg_plp.tsv   >/dev/null 2>&1 || { echo "ERROR: chr${c}: no *.acmg_plp.tsv directly in $ACDIR" >&2; exit 3; }
+  echo "[matrix] chr${c}"
+  bash "$BUILD" --norm-dir "$NORM" --clinvar-dir "$CVDIR" --acmg-dir "$ACDIR" \
+       -j "${LSB_DJOB_NUMPROC:-8}" -o "$MATRIX_DIR/carrier_matrix.chr${c}.tsv"
+done
+
+# ---- 2. were the genes classified at all? (separates "0 carriers" from "gene not covered") ----
+echo "[variant-level] rows and P/LP-flagged rows per gene in the classifier tables"
+for g in BRCA1 BRCA2 MYBPC3 APOE KCNH2 TPM1; do
+  for spec in "results-chr*/variants/*.clinvar_plp.tsv:is_clinvar_PLP:ClinVar2+" "results-fastvep-chr*_fv050/*.acmg_plp.tsv:is_acmg_PLP:ACMG"; do
+    pat="${spec%%:*}"; rest="${spec#*:}"; flag="${rest%%:*}"; lab="${rest##*:}"
+    n=$(cat $GP_BASE/$pat 2>/dev/null | awk -F'\t' -v g="$g" -v flag="$flag" '
+        $1=="chr" {for(i=1;i<=NF;i++) c[$i]=i; next}
+        c["gene"] && $(c["gene"])==g {tot++; if ($(c[flag])==1) plp++}
+        END {printf "%d rows, %d P/LP", tot, plp}')
+    echo "  $g $lab: $n"
+  done
+done
+
+# ---- 3. APOE genotypes (rs429358 chr19:44908684 T>C, rs7412 chr19:44908822 C>T, GRCh38) ----
+# Chunks have no .tbi/.csi index, so no `bcftools query -r`. Chunk names carry their
+# coordinates (..._chr19_<start>_<end>.norm.vcf.gz): stream only the chunk(s) covering the sites.
+: > "$APOE_TSV"
+n_chunks_used=0
+for vcf in "$GP_BASE"/results-chr19/norm_qc/*.norm.vcf.gz; do
+  [ -f "$vcf" ] || { echo "ERROR: no VCFs in $GP_BASE/results-chr19/norm_qc" >&2; exit 3; }
+  name=$(basename "$vcf"); rng=${name#*_chr19_}; rng=${rng%.norm.vcf.gz}
+  s=${rng%_*}; e=${rng#*_}
+  [[ "$s" =~ ^[0-9]+$ && "$e" =~ ^[0-9]+$ ]] || { echo "WARNING: cannot parse range from $name, skipped" >&2; continue; }
+  if [ "$s" -le 44908822 ] && [ "$e" -ge 44908684 ]; then
+    n_chunks_used=$((n_chunks_used+1))
+    bcftools query -f '[%CHROM\t%POS\t%REF\t%ALT\t%SAMPLE\t%GT\n]' "$vcf" \
+      | awk -F'\t' '$2==44908684 || $2==44908822' >> "$APOE_TSV"
+  fi
+done
+n_apoe=$(wc -l < "$APOE_TSV")
+echo "[apoe] chunks covering the sites: $n_chunks_used; genotype rows: $n_apoe"
+[ "$n_apoe" -gt 0 ] || echo "WARNING: no APOE rows (sites absent or site-filtered VCFs): APOE4 rows will read NOT RUN" >&2
+
+# ---- 4. counts ----
+CV_VAR_GLOBS=(); for c in $CHRS; do CV_VAR_GLOBS+=("$GP_BASE/results-chr${c}/variants/*.clinvar_plp.tsv"); done
+APOE_ARG=(); [ "$n_apoe" -gt 0 ] && APOE_ARG=(--apoe-genotypes "$APOE_TSV")
+python3 "$FV_REPO/acmg_fastvep/count_gene_carriers_clinvar_acmg.py" \
+  --clinvar-variants-glob "${CV_VAR_GLOBS[@]}" \
+  --acmg-glob "$MATRIX_DIR/carrier_matrix.chr*.tsv" \
+  --clinvar-glob "$MATRIX_DIR/carrier_matrix.chr*.tsv" \
+  ${APOE_ARG[@]+"${APOE_ARG[@]}"} \
+  ${COHORT:+--cohort "$COHORT"} --out "$OUT"
