@@ -40,10 +40,9 @@ BUILD="$FV_REPO/acmg_fastvep/build_carrier_matrix.sh"
 [ -f "$BUILD" ] || { echo "ERROR: $BUILD not found; set FV_REPO to the pipeline repo" >&2; exit 3; }
 [ -f "$FV_REPO/bin/build_carrier_matrix.py" ] || { echo "ERROR: $FV_REPO/bin/build_carrier_matrix.py not found" >&2; exit 3; }
 
-ml anaconda3 2>/dev/null || true
-source activate base 2>/dev/null || true
-python3 -c "import pandas" 2>/dev/null || source activate "${GP_CONDA_ENV:-nextflow}" 2>/dev/null || true
-python3 -c "import pandas" 2>/dev/null || { echo "ERROR: pandas not available (no internet on compute nodes; install from a login node)" >&2; exit 3; }
+# plain python3 only (no pandas needed); any python3 >= 3.6 will do
+command -v python3 >/dev/null 2>&1 || ml python 2>/dev/null || ml anaconda3 2>/dev/null || true
+command -v python3 >/dev/null 2>&1 || { echo "ERROR: python3 not on PATH" >&2; exit 3; }
 ml bcftools 2>/dev/null || true
 command -v bcftools >/dev/null || { echo "ERROR: bcftools not on PATH" >&2; exit 3; }
 
