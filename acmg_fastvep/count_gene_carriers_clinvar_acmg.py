@@ -27,6 +27,7 @@ The .lsf prints per-gene variant-level P/LP counts so you can tell which it is.
 
 Output (aggregate; cells <11 shown as "<11"; --show-raw prints raw counts to stdout):
   <out>/gene_carrier_counts.tsv
+  <out>/apoe_diplotype_counts.tsv, apoe_allele_counts.tsv   (every diplotype + allele counts/freqs)
   <out>/acmg_removed_clinvar_blb.tsv
 """
 import argparse
@@ -43,6 +44,11 @@ SITES = {44908684: ("T", "C"), 44908822: ("C", "T")}  # pos -> (ref, alt), GRCh3
 NOCALL = {".", "./.", ".|.", ""}
 BLB_TOKENS = {"benign", "likely_benign"}
 HOM = {"hom", "homozygous", "hom_alt"}
+AMBIG_LABEL = "e2/e4 (or e1/e3)"
+# (C alleles at rs429358, T alleles at rs7412) -> diplotype
+DIPLOTYPE = {(0, 0): "e3/e3", (0, 1): "e2/e3", (0, 2): "e2/e2", (1, 0): "e3/e4", (1, 1): AMBIG_LABEL,
+             (2, 0): "e4/e4", (1, 2): "e1/e2", (2, 1): "e1/e4", (2, 2): "e1/e1"}
+DIPLO_ORDER = ["e2/e2", "e2/e3", AMBIG_LABEL, "e3/e3", "e3/e4", "e4/e4", "e1/e2", "e1/e4", "e1/e1"]
 
 csv.field_size_limit(sys.maxsize)
 
@@ -129,7 +135,7 @@ def gt_alt_count(gt):
 
 
 def apoe_sets(path):
-    """Return (het_e3e4, hom_e4e4, info) from a headerless TSV chr,pos,ref,alt,person_id,GT."""
+    """Return (diplotype->persons, no-call persons, info) from a headerless TSV chr,pos,ref,alt,person_id,GT."""
     seen = defaultdict(dict)  # pos -> {person: GT}, only records with the expected REF>ALT
     other_rows = defaultdict(int)  # records at the site with different alleles (ignored)
     with open(path, newline="", encoding="utf-8") as fh:
@@ -149,23 +155,51 @@ def apoe_sets(path):
             sys.exit(f"ERROR: no chr19:{pos} {ref}>{alt} records in {path} (site absent, site-filtered "
                      f"VCFs, or a build/strand problem); APOE4 cannot be derived.")
     p429, p7412 = seen[44908684], seen[44908822]
-    het, hom, ambig, nocall = set(), set(), set(), set()
+    diplo = defaultdict(set)   # label -> persons
+    nocall = set()
     everyone = set(p429) | set(p7412)
     for p in everyone:
-        c4 = gt_alt_count(p429.get(p, "."))
-        t2 = gt_alt_count(p7412.get(p, "."))
+        c4 = gt_alt_count(p429.get(p, "."))   # C alleles at rs429358 (e4)
+        t2 = gt_alt_count(p7412.get(p, "."))  # T alleles at rs7412 (e2)
         if c4 is None or t2 is None:
             nocall.add(p)
-        elif t2 == 0 and c4 == 1:
-            het.add(p)
-        elif t2 == 0 and c4 == 2:
-            hom.add(p)
-        elif c4 == 1 and t2 == 1:
-            ambig.add(p)
+        else:
+            diplo[DIPLOTYPE[(c4, t2)]].add(p)
     info = (f"  APOE: {len(everyone)} persons; no-call at a site: {len(nocall)}; "
-            f"ambiguous c4=1/t2=1: {len(ambig)}; rows with other alleles ignored: "
+            f"ambiguous (e2/e4 or e1/e3): {len(diplo[AMBIG_LABEL])}; rows with other alleles ignored: "
             f"{sum(other_rows.values())}")
-    return het, hom, info
+    return diplo, nocall, info
+
+
+def write_apoe_tables(diplo, nocall, out):
+    """Full diplotype table and allele counts (cells <MIN_CELL suppressed; freqs from raw counts)."""
+    called = sum(len(v) for v in diplo.values())
+    lines = ["APOE_DIPLOTYPE\tN\tPCT_OF_CALLED"]
+    for lab in DIPLO_ORDER:
+        n = len(diplo.get(lab, ()))
+        if n == 0 and "e1" in lab:
+            continue
+        lines.append(f"{lab}\t{suppress(n)}\t{100 * n / called:.3f}" if called else f"{lab}\t{suppress(n)}\t0")
+    lines.append(f"NA (no-call at a site)\t{suppress(len(nocall))}\t-")
+    lines.append(f"TOTAL\t{called + len(nocall)}\t-")
+    (out / "apoe_diplotype_counts.tsv").write_text("\n".join(lines) + "\n")
+
+    cnt = defaultdict(int)
+    for lab, ppl in diplo.items():
+        if lab == AMBIG_LABEL:
+            cnt["e2"] += len(ppl); cnt["e4"] += len(ppl)       # called e2/e4 by convention (as in the reference script)
+            continue
+        for h in lab.split("/"):
+            cnt[h] += len(ppl)
+    tot = 2 * called
+    al = ["ALLELE\tN_ALLELES\tFREQ"]
+    for h in ("e2", "e3", "e4", "e1"):
+        if h == "e1" and cnt[h] == 0:
+            continue
+        al.append(f"{h}\t{suppress(cnt[h])}\t{cnt[h] / tot:.4f}" if tot else f"{h}\t{suppress(cnt[h])}\t0")
+    al.append(f"TOTAL\t{tot}\t-")
+    (out / "apoe_allele_counts.tsv").write_text("\n".join(al) + "\n")
+    print("\n".join(lines)); print("\n".join(al))
 
 
 def main():
@@ -230,10 +264,11 @@ def main():
         entries.append(("ClinVar 2+", g, people(cv, gs) if ok else None, set()))
     if a.apoe_genotypes:
         print(f"[APOE4] {a.apoe_genotypes}")
-        het, hom, info = apoe_sets(a.apoe_genotypes)
+        diplo, nocall, info = apoe_sets(a.apoe_genotypes)
         print(info)
-        entries.append(("APOE4 (heterozygote, diplotype e3/e4)", "APOE", het, set()))
-        entries.append(("APOE4 (homozygote, diplotype e4/e4)", "APOE", hom, set()))
+        write_apoe_tables(diplo, nocall, out)
+        entries.append(("APOE4 (heterozygote, diplotype e3/e4)", "APOE", diplo.get("e3/e4", set()), set()))
+        entries.append(("APOE4 (homozygote, diplotype e4/e4)", "APOE", diplo.get("e4/e4", set()), set()))
     else:
         print("[APOE4] no --apoe-genotypes given: APOE4 rows will read NOT RUN")
         entries.append(("APOE4 (heterozygote, diplotype e3/e4)", "APOE", None, set()))
