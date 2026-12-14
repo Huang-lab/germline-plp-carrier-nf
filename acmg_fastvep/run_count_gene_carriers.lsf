@@ -32,7 +32,11 @@ GP_BASE="${GP_BASE:-/sc/arion/projects/rg_huangk06/variants_PLP_MSM/batch_002}"
 # pipeline repo that holds acmg_fastvep/build_carrier_matrix.sh and bin/build_carrier_matrix.py
 FV_REPO="${FV_REPO:-/sc/arion/projects/rg_huangk06/variants_PLP_MSM/germline-plp-carrier-nf}"
 CHRS="${CHRS:-7 11 13 15 17 19}"
-COHORT="${COHORT:-}"   # optional: results/cohort_final/final_cohort_long.tsv
+# final phenotype cohort (min1_code, 18+/ICD filtered, CUP + metastatic corrected; WXS-only "A_wxs_v2").
+# Every count is restricted to these people. Override with COHORT=<path> when the cohort is updated.
+COHORT="${COHORT:-/sc/arion/projects/rg_huangk06/variants_PLP_MSM/cohort/final_cohort_long.min1_A_wxs_v2.corrected.tsv}"
+[ -s "$COHORT" ] || { echo "ERROR: cohort file not found: $COHORT (set COHORT=...)" >&2; exit 3; }
+echo "[cohort] $COHORT  md5=$(md5sum "$COHORT" | cut -d' ' -f1)  people=$(($(cut -f1 "$COHORT" | tail -n +2 | sort -u | wc -l)))"
 OUT="${OUT:-results/gene_carrier_counts}"
 MATRIX_DIR="$OUT/carrier_matrix"           # person-level: never commit
 APOE_TSV="$OUT/apoe_sites_genotypes.tsv"   # person-level: never commit
@@ -111,4 +115,4 @@ python3 "$FV_REPO/acmg_fastvep/count_gene_carriers_clinvar_acmg.py" \
   --acmg-glob "$MATRIX_DIR/carrier_matrix.chr*.tsv" \
   --clinvar-glob "$MATRIX_DIR/carrier_matrix.chr*.tsv" \
   ${APOE_ARG[@]+"${APOE_ARG[@]}"} \
-  ${COHORT:+--cohort "$COHORT"} --out "$OUT"
+  --cohort "$COHORT" --out "$OUT"

@@ -2,6 +2,10 @@
 
 Pure standard-library Python 3 (no pandas: compute nodes have no internet).
 
+EVERY count is restricted to people in the final phenotype cohort (--cohort, required):
+cohort column sample_name must equal the genotype person_id. Columns: carriers in cohort,
+then Cancer / FamHx / Control (a person in several groups counts once; Cancer wins).
+
 Rows produced (fixed table, in this order):
   ClinVar 2+            BRCA1 BRCA2 MYBPC3 APOE KCNH2 BRCA TPM1   carrier matrix, is_clinvar_PLP == 1
   APOE4 het (e3/e4)     APOE                           rs429358/rs7412 genotypes
@@ -134,8 +138,8 @@ def gt_alt_count(gt):
     return sum(x == "1" for x in alleles)
 
 
-def apoe_sets(path):
-    """Return (diplotype->persons, no-call persons, info) from a headerless TSV chr,pos,ref,alt,person_id,GT."""
+def apoe_sets(path, keep):
+    """Return (diplotype->persons, no-call persons, info), cohort members only from a headerless TSV chr,pos,ref,alt,person_id,GT."""
     seen = defaultdict(dict)  # pos -> {person: GT}, only records with the expected REF>ALT
     other_rows = defaultdict(int)  # records at the site with different alleles (ignored)
     with open(path, newline="", encoding="utf-8") as fh:
@@ -157,7 +161,8 @@ def apoe_sets(path):
     p429, p7412 = seen[44908684], seen[44908822]
     diplo = defaultdict(set)   # label -> persons
     nocall = set()
-    everyone = set(p429) | set(p7412)
+    genotyped = set(p429) | set(p7412)
+    everyone = genotyped & keep           # restrict to the cohort
     for p in everyone:
         c4 = gt_alt_count(p429.get(p, "."))   # C alleles at rs429358 (e4)
         t2 = gt_alt_count(p7412.get(p, "."))  # T alleles at rs7412 (e2)
@@ -165,7 +170,9 @@ def apoe_sets(path):
             nocall.add(p)
         else:
             diplo[DIPLOTYPE[(c4, t2)]].add(p)
-    info = (f"  APOE: {len(everyone)} persons; no-call at a site: {len(nocall)}; "
+    info = (f"  APOE: {len(genotyped)} genotyped persons, {len(everyone)} in cohort "
+            f"({len(keep - genotyped)} of {len(keep)} cohort members have no genotype row at these sites); "
+            f"no-call at a site (in cohort): {len(nocall)}; "
             f"ambiguous (e2/e4 or e1/e3): {len(diplo[AMBIG_LABEL])}; rows with other alleles ignored: "
             f"{sum(other_rows.values())}")
     return diplo, nocall, info
@@ -213,8 +220,8 @@ def main():
                          "ACMG P/LP variants that are Benign/Likely_benign in ClinVar")
     ap.add_argument("--apoe-genotypes", default="",
                     help="long TSV chr,pos,ref,alt,person_id,GT at rs429358/rs7412 (no header)")
-    ap.add_argument("--cohort", default="",
-                    help="optional final_cohort_long.tsv (sample_name, group) for a group breakdown")
+    ap.add_argument("--cohort", required=True,
+                    help="final phenotype cohort TSV (sample_name, group); all counts are restricted to these people")
     ap.add_argument("--out", default="results/gene_carrier_counts")
     ap.add_argument("--show-raw", action="store_true")
     a = ap.parse_args()
@@ -228,8 +235,24 @@ def main():
                       f"covered: see the [variant-level] lines in the log)")
         return rows, present
 
+    group = {}
+    for r in list(tsv_rows(a.cohort))[1:]:
+        lab = "Cancer" if r["group"].startswith("Cancer") else r["group"]
+        if group.get(r["sample_name"]) != "Cancer":
+            group[r["sample_name"]] = lab
+    gc = defaultdict(int)
+    for lab in group.values():
+        gc[lab] += 1
+    print(f"[cohort] {a.cohort}: {len(group)} people {dict(gc)}")
+
     cv, cv_present = load("ClinVar 2+", a.clinvar_glob, "is_clinvar_PLP", CLINVAR_GENES)
     ac, ac_present = load("ACMG/AMP fastVEP", a.acmg_glob, "is_acmg_PLP", ACMG_GENES)
+    for name, rows in (("ClinVar 2+", cv), ("ACMG", ac)):
+        everyone = {r["person_id"] for r in rows}
+        print(f"  {name}: {len(everyone)} P/LP carriers (all genes on the loaded chromosomes), "
+              f"{len(everyone & set(group))} in cohort")
+    cv = [r for r in cv if r["person_id"] in group]
+    ac = [r for r in ac if r["person_id"] in group]
 
     # ---- remove ACMG P/LP variants that are Benign/Likely_benign in ClinVar ----
     print(f"[ClinVar B/LB filter] {a.clinvar_variants_glob}")
@@ -264,7 +287,7 @@ def main():
         entries.append(("ClinVar 2+", g, people(cv, gs) if ok else None, set()))
     if a.apoe_genotypes:
         print(f"[APOE4] {a.apoe_genotypes}")
-        diplo, nocall, info = apoe_sets(a.apoe_genotypes)
+        diplo, nocall, info = apoe_sets(a.apoe_genotypes, set(group))
         print(info)
         write_apoe_tables(diplo, nocall, out)
         entries.append(("APOE4 (heterozygote, diplotype e3/e4)", "APOE", diplo.get("e3/e4", set()), set()))
@@ -280,28 +303,17 @@ def main():
                         people(ac, gs) if ok else None,
                         {r["person_id"] for r in ac if r["gene"] in gs and r["zygosity"].lower() in HOM}))
 
-    group = {}
-    if a.cohort:
-        for r in list(tsv_rows(a.cohort))[1:]:
-            lab = "Cancer" if r["group"].startswith("Cancer") else r["group"]
-            if group.get(r["sample_name"]) != "Cancer":
-                group[r["sample_name"]] = lab
-
-    cols = ["carriers"] + (["in_cohort", "Cancer", "FamHx", "Control"] if group else [])
+    cols = ["carriers_in_cohort", "Cancer", "FamHx", "Control"]
     lines = ["\t".join(["Classification Method", "Gene"] + cols)]
     raw = []
     for method, gene, ppl, _hom in entries:
         if ppl is None:
             lines.append("\t".join([method, gene] + ["NOT IN INPUT / NOT RUN"] * len(cols)))
             continue
-        vals = [len(ppl)]
-        if group:
-            t = defaultdict(int)
-            for p in ppl:
-                if p in group:
-                    t["in"] += 1
-                    t[group[p]] += 1
-            vals += [t["in"], t["Cancer"], t["FamHx"], t["Control"]]
+        t = defaultdict(int)
+        for p in ppl:
+            t[group[p]] += 1
+        vals = [len(ppl), t["Cancer"], t["FamHx"], t["Control"]]
         lines.append("\t".join([method, gene] + [suppress(v) for v in vals]))
         raw.append((method, gene, vals))
 
