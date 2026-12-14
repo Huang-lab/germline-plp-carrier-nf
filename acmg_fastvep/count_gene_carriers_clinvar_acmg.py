@@ -3,7 +3,7 @@
 Pure standard-library Python 3 (no pandas: compute nodes have no internet).
 
 Rows produced (fixed table, in this order):
-  ClinVar 2+            BRCA1 BRCA2 MYBPC3 KCNH2        carrier matrix, is_clinvar_PLP == 1
+  ClinVar 2+            BRCA1 BRCA2 MYBPC3 APOE KCNH2 BRCA TPM1   carrier matrix, is_clinvar_PLP == 1
   APOE4 het (e3/e4)     APOE                           rs429358/rs7412 genotypes
   APOE4 hom (e4/e4)     APOE                           rs429358/rs7412 genotypes
   ACMG/AMP (fastVEP)    BRCA1 BRCA2 MYBPC3 APOE KCNH2 BRCA TPM1
@@ -37,8 +37,8 @@ from collections import defaultdict
 from pathlib import Path
 
 MIN_CELL = 11
-CLINVAR_GENES = ["BRCA1", "BRCA2", "MYBPC3", "KCNH2"]
-ACMG_GENES = ["BRCA1", "BRCA2", "MYBPC3", "APOE", "KCNH2", "BRCA", "TPM1"]
+GENES = ["BRCA1", "BRCA2", "MYBPC3", "APOE", "KCNH2", "BRCA", "TPM1"]  # BRCA = BRCA1 or BRCA2
+CLINVAR_GENES = ACMG_GENES = GENES  # both tracks report all genes
 SITES = {44908684: ("T", "C"), 44908822: ("C", "T")}  # pos -> (ref, alt), GRCh38 chr19
 NOCALL = {".", "./.", ".|.", ""}
 BLB_TOKENS = {"benign", "likely_benign"}
@@ -224,11 +224,9 @@ def main():
     # entries: (method, gene label, set of persons or None = unavailable, set of hom persons)
     entries = []
     for g in CLINVAR_GENES:
-        if g in cv_present:
-            entries.append(("ClinVar 2+", g, people(cv, {g}),
-                            {r["person_id"] for r in cv if r["gene"] == g and r["zygosity"].lower() in HOM}))
-        else:
-            entries.append(("ClinVar 2+", g, None, set()))
+        gs = {"BRCA1", "BRCA2"} if g == "BRCA" else {g}
+        ok = bool(gs & cv_present)
+        entries.append(("ClinVar 2+", g, people(cv, gs) if ok else None, set()))
     if a.apoe_genotypes:
         print(f"[APOE4] {a.apoe_genotypes}")
         het, hom, info = apoe_sets(a.apoe_genotypes)
