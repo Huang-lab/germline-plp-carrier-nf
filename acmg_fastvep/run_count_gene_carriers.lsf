@@ -21,6 +21,8 @@
 # ACMG P/LP variants that ClinVar calls Benign/Likely_benign are removed before counting
 # (variants listed in <OUT>/acmg_removed_clinvar_blb.tsv).
 #
+# Set REUSE_MATRIX=1 to reuse already-built per-chromosome matrices (skips the slow step).
+#
 # Submit from any working directory (outputs and logs go under it); FV_REPO is this repo:
 #   mkdir -p logs
 #   FV_REPO=<path to germline-plp-carrier-nf checkout on fastvep-v0.5.0> bsub < $FV_REPO/acmg_fastvep/run_count_gene_carriers.lsf
@@ -56,9 +58,16 @@ for c in $CHRS; do
   done
   ls "$CVDIR"/*.clinvar_plp.tsv >/dev/null 2>&1 || { echo "ERROR: chr${c}: no *.clinvar_plp.tsv directly in $CVDIR" >&2; exit 3; }
   ls "$ACDIR"/*.acmg_plp.tsv   >/dev/null 2>&1 || { echo "ERROR: chr${c}: no *.acmg_plp.tsv directly in $ACDIR" >&2; exit 3; }
+  MAT="$MATRIX_DIR/carrier_matrix.chr${c}.tsv"
+  if [ "${REUSE_MATRIX:-0}" = 1 ] && [ -s "$MAT" ]; then
+    echo "[matrix] chr${c}: reusing existing $MAT (REUSE_MATRIX=1)"; continue
+  fi
   echo "[matrix] chr${c}"
+  # write to .tmp then rename: a killed job never leaves a half-written matrix that REUSE_MATRIX could trust
+  rm -f "$MAT.tmp"
   bash "$BUILD" --norm-dir "$NORM" --clinvar-dir "$CVDIR" --acmg-dir "$ACDIR" \
-       -j "${LSB_DJOB_NUMPROC:-8}" -o "$MATRIX_DIR/carrier_matrix.chr${c}.tsv"
+       -j "${LSB_DJOB_NUMPROC:-8}" -o "$MAT.tmp"
+  mv "$MAT.tmp" "$MAT"
 done
 
 # ---- 2. were the genes classified at all? (separates "0 carriers" from "gene not covered") ----
