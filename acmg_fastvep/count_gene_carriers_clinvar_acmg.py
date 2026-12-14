@@ -130,24 +130,24 @@ def gt_alt_count(gt):
 
 def apoe_sets(path):
     """Return (het_e3e4, hom_e4e4, info) from a headerless TSV chr,pos,ref,alt,person_id,GT."""
-    seen = defaultdict(dict)  # pos -> {person: GT}
-    alleles_seen = defaultdict(set)
+    seen = defaultdict(dict)  # pos -> {person: GT}, only records with the expected REF>ALT
+    other_rows = defaultdict(int)  # records at the site with different alleles (ignored)
     with open(path, newline="", encoding="utf-8") as fh:
         for row in csv.reader(fh, delimiter="\t"):
             if len(row) < 6:
                 continue
             _c, pos, ref, alt, person, gt = row[:6]
             pos = int(pos)
-            if pos in SITES:
-                alleles_seen[pos].add((ref, alt))
+            if pos not in SITES:
+                continue
+            if (ref, alt) == SITES[pos]:
                 seen[pos][person] = gt
+            else:
+                other_rows[pos] += 1
     for pos, (ref, alt) in SITES.items():
         if not seen[pos]:
-            sys.exit(f"ERROR: APOE site chr19:{pos} absent from {path}. The source VCFs may be "
-                     f"site-filtered; APOE4 cannot be derived from them.")
-        if alleles_seen[pos] != {(ref, alt)}:
-            sys.exit(f"ERROR: chr19:{pos} alleles {sorted(alleles_seen[pos])} != expected "
-                     f"{ref}>{alt} (build or strand problem)")
+            sys.exit(f"ERROR: no chr19:{pos} {ref}>{alt} records in {path} (site absent, site-filtered "
+                     f"VCFs, or a build/strand problem); APOE4 cannot be derived.")
     p429, p7412 = seen[44908684], seen[44908822]
     het, hom, ambig, nocall = set(), set(), set(), set()
     everyone = set(p429) | set(p7412)
@@ -163,7 +163,8 @@ def apoe_sets(path):
         elif c4 == 1 and t2 == 1:
             ambig.add(p)
     info = (f"  APOE: {len(everyone)} persons; no-call at a site: {len(nocall)}; "
-            f"ambiguous c4=1/t2=1: {len(ambig)}")
+            f"ambiguous c4=1/t2=1: {len(ambig)}; rows with other alleles ignored: "
+            f"{sum(other_rows.values())}")
     return het, hom, info
 
 
