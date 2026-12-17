@@ -68,10 +68,11 @@ def check_dir(d: str, allow_failed: bool, who: str) -> None:
 
 
 if __name__ == "__main__":
-    # Shell entry point for run_acmg_carriers_chr.sh:
+    # Shell entry point for run_acmg_carriers_chr.sh / build_carrier_matrix.sh:
     #   carrier_markers.py done <dir> [detail]
     #   carrier_markers.py failed <dir> <exit code> <reason> [counts]
     #   carrier_markers.py clear <dir>
+    #   carrier_markers.py check <dir> [0|1 allow_failed] [who]
     cmd, d = sys.argv[1], sys.argv[2]
     if cmd == "done":
         write_done(d, sys.argv[3] if len(sys.argv) > 3 else "")
@@ -79,5 +80,9 @@ if __name__ == "__main__":
         write_failed(d, sys.argv[4], int(sys.argv[3]), sys.argv[5] if len(sys.argv) > 5 else "")
     elif cmd == "clear":
         clear(d)
+    elif cmd == "check":
+        allow = len(sys.argv) > 3 and sys.argv[3] == "1"
+        who = sys.argv[4] if len(sys.argv) > 4 else "carrier_markers"
+        check_dir(d, allow, who)
     else:
         sys.exit(f"unknown command {cmd}")

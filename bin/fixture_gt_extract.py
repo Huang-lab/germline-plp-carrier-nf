@@ -9,6 +9,7 @@ Emits chr\tpos\tref\talt\tsample\tGT rows for records whose (chr,pos) fall in
 the qualifying BED. Genotype QC (DP/GQ/AB) is already applied upstream in
 NORM_QC, so only GT is read here."""
 from __future__ import annotations
+
 import argparse
 import gzip
 import io
@@ -16,13 +17,13 @@ import sys
 
 
 def _open(path: str):
-    if path.endswith(".gz") or path.endswith(".bgz"):
+    if path.endswith((".gz", ".bgz")):
         return io.TextIOWrapper(gzip.open(path, "rb"), encoding="utf-8")
     return open(path, "r", encoding="utf-8")
 
 
 def _load_positions(path: str) -> set[tuple[str, int]]:
-    """Load a CHROM<TAB>POS (1-based) positions file — same format bcftools -T uses."""
+    """Load a CHROM<TAB>POS (1-based) positions file - same format bcftools -T uses."""
     keep = set()
     if not path:
         return keep
@@ -47,17 +48,34 @@ def main() -> int:
 
     keep = _load_positions(args.positions)
     samples: list[str] = []
+    have_header = False
 
     with _open(args.vcf) as fh, open(args.out, "w", encoding="utf-8") as out:
-        for line in fh:
+        for lineno, line in enumerate(fh, 1):
             if line.startswith("##"):
+                continue
+            if not line.strip():
                 continue
             parts = line.rstrip("\n").split("\t")
             if line.startswith("#CHROM"):
-                samples = parts[9:]
+                samples = parts[9:] if len(parts) > 9 else []
+                have_header = True
                 continue
-            if len(parts) < 10:
+            if line.startswith("#"):
                 continue
+            if not have_header:
+                print(f"ERROR: no #CHROM header before VCF records in {args.vcf}:{lineno}", file=sys.stderr)
+                return 2
+            if len(parts) < 9:
+                continue
+            n_sample_cols = len(parts) - 9
+            if n_sample_cols != len(samples):
+                print(
+                    f"ERROR: {args.vcf}:{lineno} has {n_sample_cols} sample column(s), "
+                    f"expected {len(samples)} from #CHROM",
+                    file=sys.stderr,
+                )
+                return 2
             chrom, pos, _id, ref, alt = parts[:5]
             fmt = parts[8].split(":")
             try:
