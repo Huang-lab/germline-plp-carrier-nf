@@ -5,6 +5,7 @@
 set -euo pipefail
 
 DATA_RE='\.(vcf(\.gz|\.bgz)?(\.tbi|\.csi)?|bcf(\.csi)?|bgen|bed|bim|fam|cram(\.crai)?|bam(\.bai)?)$'
+SCHED_LOG_RE='\.(out|err)$'
 ID_RE='(^|/)(SINAI_|SINAI-Million_)'
 EXEMPT_RE='^tests/synthetic/'
 
@@ -16,6 +17,10 @@ while IFS= read -r f; do
   fi
   if [[ "$f" =~ $DATA_RE ]]; then
     echo "pre-commit: BLOCKED data-shaped file: $f" >&2
+    fail=1
+  fi
+  if [[ "$f" =~ $SCHED_LOG_RE ]]; then
+    echo "pre-commit: BLOCKED scheduler log file: $f" >&2
     fail=1
   fi
   if [[ "$f" =~ $ID_RE ]]; then

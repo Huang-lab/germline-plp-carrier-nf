@@ -54,3 +54,4 @@ SINAI-Million_*
 !*.yml
 logs/
 *.out
+*.err

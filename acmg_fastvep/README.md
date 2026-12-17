@@ -299,5 +299,4 @@ python -m pytest acmg_fastvep/tests/ -q
 ```
 
 fastvep and the fastVEP helper scripts are stubbed in every test except
-`test_run_fastvep_smoke.py`, which runs only with `FV_ENV` set (on Minerva). The
-carriers driver tests need GNU `realpath` (`-e`/`-m`).
+`test_run_fastvep_smoke.py`, which runs only with `FV_ENV` set (on Minerva).

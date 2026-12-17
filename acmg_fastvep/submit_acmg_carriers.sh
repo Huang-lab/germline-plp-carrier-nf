@@ -94,15 +94,19 @@ case "$MODE" in
           # for a pick run. A separate subfolder of the batch root (e.g.
           # <batch>/results-acmg-pick) is fine; the batch root itself, or
           # anything inside those dirs, is not.
-          b_real="$(realpath -e "$BATCH_ROOT")"; o_real="$(realpath -m "$OUT_ROOT")"
+          resolve_path() {
+              python3 -c 'import os, sys; req = sys.argv[1] == "-e"; p = os.path.realpath(sys.argv[2]); sys.exit(1) if (req and not os.path.exists(p)) else print(p)' "$1" "$2"
+          }
+          b_real="$(resolve_path -e "$BATCH_ROOT")"; o_real="$(resolve_path -m "$OUT_ROOT")"
           if [ "$o_real" = "$b_real" ]; then
               echo "ERROR: --out-root is --batch-root itself; use a subfolder such as" \
                    "$BATCH_ROOT/results-acmg-pick" >&2; exit 3
           fi
           for prot in "$b_real"/results-fastvep-* "$b_real"/results-carriers-*; do
               [ -d "$prot" ] || continue
+              prot_real="$(resolve_path -e "$prot")"
               case "$o_real/" in
-                  "$prot"/*) echo "ERROR: --out-root ($OUT_ROOT) is inside $prot, which this run" \
+                  "$prot_real"/*) echo "ERROR: --out-root ($OUT_ROOT) is inside $prot, which this run" \
                                   "must not write to" >&2; exit 3 ;;
               esac
           done
