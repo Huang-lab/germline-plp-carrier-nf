@@ -85,8 +85,12 @@ case "$MODE" in
 esac
 # Never write into the directory being read: the fastVEP outputs are inputs only.
 # Checked before anything is created, so a bad --outdir leaves --in-dir untouched.
-in_real="$(realpath -e "$INDIR")"
-out_real="$(realpath -m "$OUTDIR")"
+# Use Python's os.path.realpath instead of GNU-only `realpath -e/-m` so BSD/macOS works too.
+resolve_path() {
+    python3 -c 'import os, sys; req = sys.argv[1] == "-e"; p = os.path.realpath(sys.argv[2]); sys.exit(1) if (req and not os.path.exists(p)) else print(p)' "$1" "$2"
+}
+in_real="$(resolve_path -e "$INDIR")"
+out_real="$(resolve_path -m "$OUTDIR")"
 case "$out_real/" in
     "$in_real"/*) echo "ERROR: --outdir ($OUTDIR) is inside --in-dir ($INDIR); refusing" >&2; exit 3 ;;
 esac
